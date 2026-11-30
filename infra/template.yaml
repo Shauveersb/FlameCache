@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Flame Cache educational prototype (free-tier-aware starting point)
+Parameters:
+  AllowedCidr:
+    Type: String
+    Description: Your public IP address in CIDR form, for example 203.0.113.10/32
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Existing EC2 SSH key pair
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Current Amazon Linux 2023 AMI ID for this region
+  LambdaCodeBucket:
+    Type: String
+    Description: Private bucket containing lambda.zip
+  LambdaCodeKey:
+    Type: String
+    Default: lambda.zip
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties: { CidrBlock: 10.0.0.0/16, EnableDnsHostnames: true, EnableDnsSupport: true, Tags: [{ Key: Name, Value: flame-cache-vpc }] }
+  InternetGateway: { Type: AWS::EC2::InternetGateway }
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway }
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.0.1.0/24, MapPublicIpOnLaunch: true, AvailabilityZone: !Select [0, !GetAZs ''] }
+  RouteTable: { Type: AWS::EC2::RouteTable, Properties: { VpcId: !Ref Vpc } }
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties: { RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway }
+  RouteAssociation: { Type: AWS::EC2::SubnetRouteTableAssociation, Properties: { RouteTableId: !Ref RouteTable, SubnetId: !Ref PublicSubnet } }
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Flame Cache web and SSH access
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref AllowedCidr }
+        - { IpProtocol: tcp, FromPort: 3000, ToPort: 3000, CidrIp: !Ref AllowedCidr }
+  ValuesTable:
+    Type: AWS::DynamoDB::Table
+    Properties: { BillingMode: PAY_PER_REQUEST, AttributeDefinitions: [{ AttributeName: pk, AttributeType: S }], KeySchema: [{ AttributeName: pk, KeyType: HASH }], TableName: !Sub '${AWS::StackName}-values' }
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    Properties: { PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true } }
+  Ec2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: { Version: '2012-10-17', Statement: [{ Effect: Allow, Principal: { Service: ec2.amazonaws.com }, Action: 'sts:AssumeRole' }] }
+      Policies:
+        - PolicyName: FlameCacheData
+          PolicyDocument: { Version: '2012-10-17', Statement: [{ Effect: Allow, Action: ['dynamodb:GetItem','dynamodb:PutItem','dynamodb:DeleteItem','dynamodb:Scan'], Resource: !GetAtt ValuesTable.Arn }, { Effect: Allow, Action: ['s3:GetObject','s3:PutObject'], Resource: !Sub '${ArtifactBucket.Arn}/*' }] }
+  Ec2Profile: { Type: AWS::IAM::InstanceProfile, Properties: { Roles: [!Ref Ec2Role] } }
+  WebInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: t3.micro
+      ImageId: !Ref AmiId
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref Ec2Profile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
+      Tags: [{ Key: Name, Value: flame-cache-web }]
+  MaintenanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: { Version: '2012-10-17', Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: 'sts:AssumeRole' }] }
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+      Policies: [{ PolicyName: CacheTableRead, PolicyDocument: { Version: '2012-10-17', Statement: [{ Effect: Allow, Action: ['dynamodb:Scan'], Resource: !GetAtt ValuesTable.Arn }] } }]
+  MaintenanceFunction:
+    Type: AWS::Lambda::Function
+    Properties: { Runtime: nodejs20.x, Handler: lambda.handler, Role: !GetAtt MaintenanceRole.Arn, Timeout: 10, Code: { S3Bucket: !Ref LambdaCodeBucket, S3Key: !Ref LambdaCodeKey }, Environment: { Variables: { DYNAMODB_TABLE: !Ref ValuesTable } } }
+Outputs:
+  DashboardUrl: { Value: !Sub 'http://${WebInstance.PublicDnsName}:3000' }
+  DynamoTable: { Value: !Ref ValuesTable }
+  ArtifactBucket: { Value: !Ref ArtifactBucket }
