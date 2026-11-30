@@ -55,7 +55,18 @@ The template in `infra/template.yaml` provisions:
 | Lambda | scheduled/HTTP-ready maintenance endpoint |
 | S3 | optional dashboard assets, experiment exports and artifacts |
 
-### Deploy later
+### Current deployment
+
+The existing EC2 instance serves the dashboard and uses the `flame-cache-values`
+DynamoDB table in `ap-southeast-2`. The `flame-cache-export` Lambda function can
+be invoked manually to scan the table and write a JSON experiment export under
+`exports/` in the private artifact bucket. The scan is not a point-in-time backup:
+concurrent changes can appear inconsistently. Exports can contain cache values.
+The Lambda is not scheduled automatically.
+
+To invoke it, run `aws lambda invoke --region ap-southeast-2 --function-name flame-cache-export response.json`.
+
+### Alternative CloudFormation starting point
 
 1. Install and configure the AWS CLI with your own free-tier-account credentials.
 2. Package the Lambda (`Compress-Archive -Path src\*,package.json -DestinationPath lambda.zip`).
