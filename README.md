@@ -22,6 +22,14 @@ npm run dev
 
 Open `http://localhost:3000`. The API is available at `/api` and health information at `/health`.
 
+Create an account on the sign-in screen to access the dashboard. Accounts share
+the same cache and are stored as salted password hashes in `data/accounts.json`
+(or `ACCOUNTS_FILE`); active sessions are kept in memory and end on restart.
+The publicly deployed HTTP site does not encrypt credentials in transit. Use
+unique demo passwords and sample data only; HTTPS is required for real credentials.
+The scripts and API examples below do not currently sign in and therefore need
+an authenticated session cookie before they can access protected API routes.
+
 ## Useful API calls
 
 ```powershell
